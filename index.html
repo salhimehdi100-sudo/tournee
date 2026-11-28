@@ -281,7 +281,10 @@ nav.tabs .i{width:22px;height:22px}
     <p class="muted" style="margin:12px 0 4px">Clé TomTom (trafic en direct, quota gratuit limité) — <a href="https://developer.tomtom.com/" target="_blank" rel="noopener">créer une clé</a></p>
     <div class="row"><input id="ttKeyInput" class="grow" type="password" autocomplete="off" placeholder="Colle ta clé ici"><button class="btn" id="ttKeySave">OK</button></div>
     <div id="ttKeyInfo" class="muted mt"></div>
-    <p class="muted" style="margin:12px 0 4px">Clé Mistral (lecture des photos par IA ; les photos sont envoyées à Mistral) — <a href="https://console.mistral.ai/api-keys" target="_blank" rel="noopener">créer une clé</a></p>
+    <p class="muted" style="margin:12px 0 4px">Clé Gemini (lecture des photos par IA, gratuite, conseillée ; les photos sont envoyées à Google) — <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">créer une clé</a></p>
+    <div class="row"><input id="gemKeyInput" class="grow" type="password" autocomplete="off" placeholder="Colle ta clé ici"><button class="btn" id="gemKeySave">OK</button></div>
+    <div id="gemKeyInfo" class="muted mt"></div>
+    <p class="muted" style="margin:12px 0 4px">Clé Mistral (IA de secours ; les photos sont envoyées à Mistral) — <a href="https://console.mistral.ai/api-keys" target="_blank" rel="noopener">créer une clé</a></p>
     <div class="row"><input id="misKeyInput" class="grow" type="password" autocomplete="off" placeholder="Colle ta clé ici"><button class="btn" id="misKeySave">OK</button></div>
     <div id="misKeyInfo" class="muted mt"></div>
     <p class="muted">Photos gardées : <b id="photoCount">0</b></p>
@@ -564,7 +567,8 @@ async function readCards(w,canvas,tags){
     for(const t of tags){
       const right=tags.filter(o=>o!==t&&Math.abs(o.y0-t.y0)<th*1.5&&o.x0>t.x1).sort((a,b)=>a.x0-b.x0)[0];
       const below=tags.filter(o=>o!==t&&o.y0>t.y1+th*0.5&&o.x1>t.x0-th&&o.x0<(right?right.x0:W)).sort((a,b)=>a.y0-b.y0)[0];
-      const x0=Math.max(0,Math.round(t.x0-th*0.4)),x1=Math.min(W,Math.round(right?right.x0-th*0.3:W));
+      // marge à gauche : sur une photo de travers, le texte déborde à gauche de l'étiquette
+      const x0=Math.max(0,Math.round(t.x0-th*1.2)),x1=Math.min(W,Math.round(right?right.x0-th*0.3:W));
       const y0=Math.max(0,Math.round(t.y1+2)),y1=Math.min(H,Math.round(below?below.y0-th*0.3:H));
       if(x1-x0<20||y1-y0<20)continue;
       // agrandie pour mieux lire les petits caractères (nom du client)
@@ -582,7 +586,8 @@ async function readCards(w,canvas,tags){
       }
       // dernière carte de la colonne, qui touche le bas de la photo, sans nom lu : sans doute coupée -> ignorée
       // (elle sera lue en entier sur la photo suivante)
-      if(p&&!below&&y1>=H-th&&!plausibleName(fixName(p.name))){pieces.push('(carte coupée ignorée)');continue}
+      // (n° JDW lu = la carte est entière : il est sous le nom)
+      if(p&&!p.jdw&&!below&&y1>=H-th&&!plausibleName(fixName(p.name))){pieces.push('(carte coupée ignorée)');continue}
       if(p){p.pdaSure=!!t.sure;p.ti=tags.indexOf(t);list.push(p)}
     }
   }finally{await w.setParameters({tessedit_pageseg_mode:'3'})}
@@ -674,13 +679,17 @@ async function preprocess(src){
   const img=ctx.getImageData(0,0,c.width,c.height),d=img.data;
   // étiquettes colorées (ex. « D27 » blanc sur bleu) : fond coloré -> blanc, texte clair dedans -> noir
   const W=c.width,H=c.height,D=Math.max(8,Math.round(W*0.025));
-  const col=new Uint8Array(W*H),light=new Uint8Array(W*H),lumA=new Uint8Array(W*H);
+  const col=new Uint8Array(W*H),blue=new Uint8Array(W*H),light=new Uint8Array(W*H),lumA=new Uint8Array(W*H);
   for(let p=0,i=0;p<W*H;p++,i+=4){
     const r=d[i],g=d[i+1],b=d[i+2],mx=Math.max(r,g,b),mn=Math.min(r,g,b),lum=r*0.299+g*0.587+b*0.114;
     lumA[p]=lum;
-    if(mx-mn>70&&lum<190)col[p]=1;else if(lum>165&&mx-mn<60)light[p]=1;
+    if(mx-mn>70&&lum<190){col[p]=1;if(b>r+60&&b>g+20)blue[p]=1}else if(lum>165&&mx-mn<60)light[p]=1;
   }
-  let boxes=findColorBoxes(col,W,H);
+  // PDA JoyExpress : étiquettes bleues allongées (D12) ; le bouton rond et l'icône camion (bleus aussi) sont écartés
+  let boxes=findColorBoxes(blue,W,H).filter(b=>(b.x1-b.x0)/(b.y1-b.y0)>=1.5);
+  // toutes les étiquettes ont la même taille, les plus grandes : le trait sous « À FAIRE » et les icônes sont plus petits
+  if(boxes.length){const mh=Math.max(...boxes.map(b=>b.y1-b.y0)),mw=Math.max(...boxes.map(b=>b.x1-b.x0));boxes=boxes.filter(b=>b.y1-b.y0>=mh*0.6&&b.x1-b.x0>=mw*0.6)}
+  if(boxes.length<2)boxes=findColorBoxes(col,W,H);
   if(boxes.length<2){const gb=findDarkBoxes(lumA,W,H);if(gb.length>=2)boxes=gb}
   boxes=completeGrid(boxes).filter(b=>b.x0>=0&&b.y0>=0&&b.x1<=W&&b.y1<=H);
   // masque élargi de 2 px : le contour flou de l'étiquette devient blanc aussi
@@ -749,7 +758,10 @@ function resequence(list){
   let anchors=0;
   list.forEach(p=>{
     const s=slots[p.ti];if(!s)return;
-    const e=state.entries.find(e=>e.pda&&e.pdaSure!==false&&sameBuilding(e.address,fixAddress(p.address)));
+    // repère = même colis (n° JDW), sinon le seul colis déjà vu à cette adresse (plusieurs colis à la même adresse : pas de repère)
+    const known=state.entries.filter(e=>e.pda&&e.pdaSure!==false);
+    let e=p.jdw?known.find(e=>e.jdw===p.jdw):null;
+    if(!e&&!p.jdw){const same=known.filter(e=>sameBuilding(e.address,fixAddress(p.address)));if(same.length===1)e=same[0]}
     if(e){s.dg=e.pda.replace(/^\D+/,'');s.L=e.pda.replace(/\d+$/,'')||s.L;s.anchor=true;anchors++}
   });
   if(!anchors)return;
@@ -761,18 +773,51 @@ function resequence(list){
 const LS_MIS='tournee_mistral_key';
 function misKey(){try{return (localStorage.getItem(LS_MIS)||'').trim()}catch(e){return ''}}
 const AI_MODELS=['mistral-small-latest','ministral-14b-latest','ministral-8b-latest'];
-const AI_PROMPT=`Photo de l'écran d'un PDA de livreur (Belgique). Chaque livraison est une carte avec : un n° de tour en haut à gauche (ex. D12), une adresse (rue, n°, parfois boîte/bus/bte, code postal, commune), le nom du client, et parfois un nombre de colis.
-Renvoie UNIQUEMENT du JSON : {"cards":[{"tour":"D12","street":"Rue Wayez","number":"54","box":"3","postcode":"1070","city":"Anderlecht","name":"Karim Benali","parcels":1}]}
-Règles : cartes dans l'ordre de lecture (de haut en bas, de gauche à droite). Recopie exactement ce qui est écrit, sans corriger ni inventer. Ignore les cartes coupées par le bord de la photo (adresse ou nom incomplet). Champ inconnu = "". parcels = 1 si non indiqué.`;
+const AI_PROMPT=`Photo (souvent de travers, avec reflets et écran fissuré) de l'écran d'un PDA de livreur en Belgique : liste des livraisons « À FAIRE » / « TE DOEN », une carte par livraison, de haut en bas.
+Chaque carte : une étiquette bleue en haut à gauche avec le n° de tour (ex. D12) suivie de « Temps estimé » / « Geschatte tijd » et d'heures (à ignorer) ; puis en gras l'adresse ; puis le nom du client en gris ; puis parfois des badges FRO, HVC, ASR et un n° « JDW200**… » (à ignorer).
+L'adresse commence par le code postal (4 chiffres, ex. 1160), puis en général le numéro, la rue et la commune (Auderghem, OUDERGEM, Etterbeek, Sint-Pieters-Woluwe, Brussels…). L'ordre varie : « 1000 45 bt 02 Av. des Lilas Bruxelles » = Avenue des Lilas n°45 boîte 02 ; « 1000 8 boit A3 Rue du Moulin » = n°8 boîte A3 ; « 1000 2205 Kerklaan 60 Bruxelles » = Kerklaan n°60 boîte 2205 ; « 1000 boite 3 Rue des Roses 17 » = n°17 boîte 3 ; « 1000 9 Av. des Tilleuls 9 » = n°9.
+Renvoie UNIQUEMENT du JSON : {"cards":[{"tour":"D12","street":"Avenue des Lilas","number":"45","box":"02","postcode":"1000","city":"Bruxelles","name":"Jean Dupont","jdw":"1234567"}]}
+jdw = les 7 chiffres après « JDW200** » ("" si illisible).
+Règles : une entrée par carte, dans l'ordre de haut en bas, même si plusieurs cartes ont la même adresse. Recopie le n° de tour exact lu sur l'étiquette (les n° ne se suivent pas forcément). Écris les abréviations en entier (Av. -> Avenue, Chau. -> Chaussée, Bd -> Boulevard, Sq. -> Square). Ne corrige pas et n'invente rien d'autre. Ignore une carte si son n° de tour ou son adresse (code postal, rue, numéro) est coupé par le bord de l'écran ou caché ; garde-la si seul le nom manque. Champ inconnu = "".`;
 let aiLast=0,aiModel=0;
 async function toJpegURL(src,max=1600){
   let bmp=src;if(src instanceof Blob){try{bmp=await createImageBitmap(src,{imageOrientation:'from-image'})}catch(e){bmp=await createImageBitmap(src)}}
   const k=Math.min(1,max/Math.max(bmp.width,bmp.height)),c=document.createElement('canvas');c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);
   c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);return {url:c.toDataURL('image/jpeg',0.85),canvas:c};
 }
+function aiCards(txt){
+  let cards=[];try{const o=JSON.parse(txt);cards=Array.isArray(o)?o:(o.cards||[])}catch(e){const m=txt.match(/\[[\s\S]*\]/);try{cards=m?JSON.parse(m[0]):[]}catch(e2){}}
+  return cards;
+}
+/* Gemini (Google AI Studio) : clé gratuite sans carte bancaire ; on passe au modèle suivant si la limite est atteinte */
+const LS_GEM='tournee_gemini_key';
+function gemKey(){try{return (localStorage.getItem(LS_GEM)||'').trim()}catch(e){return ''}}
+const GEM_MODELS=['gemini-flash-latest','gemini-2.5-flash','gemini-flash-lite-latest','gemini-2.5-flash-lite'];
+let gemLast=0,gemModel=0;
+async function gemRead(url){
+  const key=gemKey();if(!key)return null;
+  const data=url.split(',')[1];
+  for(let t=0;t<8;t++){
+    const wait=gemLast+4000-Date.now();if(wait>0)await sleep(wait); // offre gratuite : ~15 envois par minute
+    gemLast=Date.now();
+    const model=GEM_MODELS[gemModel%GEM_MODELS.length];
+    let r;try{r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
+      body:JSON.stringify({contents:[{parts:[{text:AI_PROMPT},{inline_data:{mime_type:'image/jpeg',data}}]}],generationConfig:{temperature:0,responseMimeType:'application/json'}})})}
+    catch(e){await sleep(2000);continue}
+    if(r.status===400||r.status===401||r.status===403){const b=await r.text();if(/API[_ ]KEY|PERMISSION|key/i.test(b))return null;gemModel++;continue}
+    if(r.status===404){gemModel++;continue}                       // modèle retiré -> suivant
+    if(r.status===429){gemModel++;await sleep(3000*(t+1));continue}
+    if(!r.ok){await sleep(2000);continue}
+    const j=await r.json(),txt=((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('');
+    return {list:aiToList(aiCards(txt)),text:'(IA '+model+')\n'+txt,ai:true};
+  }
+  return null;
+}
 async function aiRead(src){
-  const key=misKey();if(!key)return null;
+  const gk=gemKey(),key=misKey();if(!gk&&!key)return null;
   const {url,canvas}=await toJpegURL(src);photoSave(canvas);
+  if(gk){try{const g=await gemRead(url);if(g&&g.list.length)return g}catch(e){}}
+  if(!key)return null;
   for(let t=0;t<6;t++){
     const wait=aiLast+1600-Date.now();if(wait>0)await sleep(wait); // offre gratuite : pas plus d'un envoi par ~1,5 s
     aiLast=Date.now();
@@ -784,8 +829,7 @@ async function aiRead(src){
     if(r.status===429){aiModel++;await sleep(1500*(t+1));continue} // limite : modèle suivant, puis on réessaie
     if(!r.ok){await sleep(1500);continue}
     const j=await r.json(),txt=j.choices&&j.choices[0]&&j.choices[0].message.content||'';
-    let cards=[];try{const o=JSON.parse(txt);cards=Array.isArray(o)?o:(o.cards||[])}catch(e){const m=txt.match(/\[[\s\S]*\]/);try{cards=m?JSON.parse(m[0]):[]}catch(e2){}}
-    return {list:aiToList(cards),text:'(IA '+model+')\n'+txt,ai:true};
+    return {list:aiToList(aiCards(txt)),text:'(IA '+model+')\n'+txt,ai:true};
   }
   return null;
 }
@@ -794,10 +838,13 @@ function aiToList(cards){
     const box=String(c.box||'').replace(/^(boîte|boite|bte|bus|bt|b)\.?\s*/i,'').trim();
     const address=`${String(c.street||'').trim()} ${String(c.number||'').trim()}${box?' bte '+box:''}`.trim()+(c.postcode||c.city?`, ${c.postcode||''} ${c.city||''}`.replace(/\s+/g,' ').trimEnd():'');
     const tg=splitTag(String(c.tour||''));
-    return {pda:tg.dg?(tg.L||'D')+tg.dg:null,name:String(c.name||''),address,parcels:Math.max(1,parseInt(c.parcels)||1),_dg:tg.dg,_L:tg.L};
+    const jdw=(String(c.jdw||'').match(/\d{7}/)||[''])[0];
+    return {pda:tg.dg?(tg.L||'D')+tg.dg:null,name:String(c.name||''),address,parcels:Math.max(1,parseInt(c.parcels)||1),jdw,_dg:tg.dg,_L:tg.L};
   });
   // n° de tour : même contrôle par la suite logique (D1, D3, D5…) que pour l'OCR local
+  // l'IA lit bien les étiquettes : un n° lu est gardé tel quel (les n° ne se suivent pas forcément) ; la suite ne sert qu'à combler un n° manquant
   const slots=list.map(p=>({dg:p._dg||''}));fillSequence(slots);
+  slots.forEach((s,i)=>{if(list[i]._dg){s.dg=list[i]._dg;s.sure=true}});
   // lettre de la tournée (la même pour tous) : celle des colis déjà scannés, sinon la plus lue sur la photo
   const vote=a=>{const c={};a.forEach(x=>{if(x)c[x]=(c[x]||0)+1});return Object.keys(c).sort((x,y)=>c[y]-c[x])[0]||''};
   const L=vote(state.entries.map(e=>String(e.pda||'').replace(/\d+$/,'')))||vote(list.map(p=>p._L))||'D';
@@ -806,7 +853,7 @@ function aiToList(cards){
   return list;
 }
 async function ocrRead(src){
-  if(misKey()){try{const a=await aiRead(src);if(a&&a.list.length){const raw=$('#rawText');raw.value=(raw.value?raw.value+'\n\n':'')+a.text.trim();return a}}catch(e){}}
+  if(gemKey()||misKey()){try{const a=await aiRead(src);if(a&&a.list.length){const raw=$('#rawText');raw.value=(raw.value?raw.value+'\n\n':'')+a.text.trim();return a}}catch(e){}}
   const w=await getWorker();
   const canvas=await preprocess(src);
   photoSave(canvas._orig||canvas);
@@ -1181,7 +1228,8 @@ function revote(e,p){
 function isAddrCont(cur,nxt){
   if(!nxt||TOUR_RE.test(nxt)&&/^[A-Z]{1,2}\s?\d/.test(nxt))return false;
   const c=cur.trim();
-  if(/^,?\s*[1-9]\d{3}\b/.test(nxt))return true;                         // code postal
+  if(/[A-Za-zÀ-ÿ]-$/.test(c)&&/^[A-Za-zÀ-ÿ]/.test(nxt))return true;        // mot coupé « SINT- / PIETERS-WOLUWE »
+  if(/^,?\s*[1-9]\d{3}\b/.test(nxt))return true;                        // code postal
   if(/^,?\s*(bte\.?|bt\.?|bus|bo[iî]te|b\.?\s*\d|\/)/i.test(nxt))return true; // boîte
   if(isCommune(nxt)||isCommune(fixName(nxt)))return true;                // commune
   if(/(bte\.?|bt\.?|bus|bo[iî]te|\bb\.?)$/i.test(c))return true;         // coupé après « bte »
@@ -1205,7 +1253,7 @@ function splitAddress(a){
   const boxExplicit=/(\bbte\.?|\bbt\.?|\bbus|\bbo[iî]te|\bb\.?)\s*[A-Za-z]?\d/i.test(s);
   return {street:street.replace(/[,\s]+$/,'').trim(),num,box,pc,city,boxExplicit};
 }
-function expandStreet(st){return st.replace(/^(ch\.?|chée|chee)\s+/i,'Chaussée ').replace(/^(bd|bld)\.?\s+/i,'Boulevard ').replace(/^av\.?\s+/i,'Avenue ').replace(/^pl\.?\s+/i,'Place ').replace(/^sq\.?\s+/i,'Square ')}
+function expandStreet(st){return st.replace(/^(ch\.?|chée|chee)\s+/i,'Chaussée ').replace(/^(bd|bld)\.?\s+/i,'Boulevard ').replace(/^av(\.\s*|\s+)/i,'Avenue ').replace(/^pl\.?\s+/i,'Place ').replace(/^sq\.?\s+/i,'Square ')}
 function geoQuery(a){const s=splitAddress(a);return (expandStreet(s.street)+(s.num?' '+s.num:''))+(s.pc?', '+s.pc+' '+s.city:s.city?', '+s.city:'')}
 function addrKey(a){const s=splitAddress(a);return norm(s.street+' '+s.num)}
 /* clé d'un colis : rue + n° d'immeuble retenu (après détection immeuble/boîte) */
@@ -1214,6 +1262,46 @@ function entryBox(e){return e.bldg?(e.boxNo||''):splitAddress(e.address).box}
 
 /* ---------- Une page du PDA : code tournée (D27) / adresse / nom / nombre de colis en bas ---------- */
 const TOUR_RE=/^\s*\[?([A-Z]{1,2})\s?[-.]?\s?([0-9OoZSIl]{1,4})\]?(?=\s|$|[^A-Za-z0-9])\s*(.*)$/;
+/* textes de l'appli du PDA qui ne sont ni une adresse ni un nom */
+const PDA_UI_RE=/notes?\s*rapides|snelle\s*notities|temps\s*estim|geschatte|\bJDW|\*\*|^\W*((FRO|HVC|ASR|T[âa]ches|Taken|Plus|Meer)\W*)+$|[ÀA]\s*FAIRE|TE\s*DOEN|Probl[eè]me/i;
+/* adresse de la liste du PDA : « 1000 45 bt 02 Av. des Lilas Bruxelles » -> « Avenue des Lilas 45 bte 02, 1000 Bruxelles »
+   (code postal d'abord ; n° avant ou après la rue ; « 2205 Kerklaan 60 » = n° 60 boîte 2205) */
+function pdaAddr(a){
+  let m=String(a||'').trim().match(/^[^\w]*([1-9]\d{3})[,.]?\s+(.+)$/);
+  // code postal abîmé par la photo (« 10-.0 », « 160 », « [TSO ») : on le retrouvera par la commune
+  if(!m){const k=String(a||'').trim().match(/^[^\w\[]*(?:[\d][\d\-.,\/:]{1,4}|\[?[A-Z0-9]{2,4})\s+(\d{1,4}\s.*[A-Za-zÀ-ÿ]{3,}.*)$/);if(k)m=[k[0],'',k[1]]}
+  if(!m)return a;
+  let pc=m[1],s=m[2].replace(/\s+/g,' ').replace(/[,\s]+$/,'').trim(),city='';
+  // code postal répété en fin d'adresse, parfois coupé en deux (« Auderghem 11 60 »)
+  s=s.replace(/(\s[A-Za-zÀ-ÿ-]{4,})\s+1\s?\d\s?\d\s?\d$/,(all,w)=>isCommune(w.trim())?w:all).trim();
+  // fin de l'adresse : commune (parfois coupée « SINT- / PIETERS-WOLUWE ») entourée de taches de lecture (« n », « ‘ », « 3; »)
+  const junk=t=>/^[^A-Za-zÀ-ÿ0-9]+$/.test(t)||/^[A-Za-zÀ-ÿ]$/.test(t)||/^\d+[^A-Za-zÀ-ÿ\d]+$/.test(t)
+    ||t.length<=2&&!/^\d+[A-Za-z]?$/.test(t)&&!/^(de|du|la|le|op|au|en|et|st|av|bd|sq|ch|l'|d')$/i.test(t);
+  const frag=t=>/^(sint|saint|st|woluwe|pieters|pierre|sint-pieters|woluwe-saint)-?$/i.test(t.replace(/[^\wÀ-ÿ-]/g,''));
+  const trimEnd=w=>{while(w.length>1&&(junk(w[w.length-1])||frag(w[w.length-1])))w.pop();return w};
+  let w=trimEnd(s.split(' '));
+  if(w.length>2&&/^\d{1,2}$/.test(w[w.length-1])&&isCommune(w[w.length-2]))w=trimEnd(w.slice(0,-1)); // « Auderghem 3 »
+  for(let k=Math.min(4,w.length-1);k>=1;k--){const tail=w.slice(-k).join(' ');if(!/\d/.test(tail)&&isCommune(tail)){city=tail.replace(/[^\wÀ-ÿ]+$/,'');w=trimEnd(w.slice(0,-k));break}}
+  s=w.join(' ');
+  if(city&&/^\d/.test(s))s=s.replace(/\s+1\d{3}$/,''); // « 7 Av. des Lilas 1000 Bruxelles » : code postal répété
+  // code postal mal lu (1150 / 1160) : la commune écrite fait foi (sauf « Bruxelles », trop vague)
+  if(city&&!/^(bru[xs]+el+e?s?|brussel)$/i.test(norm(city))){const p2=pcOfCommune(city);if(p2&&p2!==pc)pc=p2}
+  if(!pc&&!city)return a; // ni code postal ni commune : on laisse tel quel (à vérifier)
+  const N='(\\d{1,4}[A-Za-z]?)',BOX='(?:bte|bt|bus|bo[iî]te?|boit|b)\\.?\\s*([A-Za-z]?\\d{1,4}[A-Za-z]?)';
+  let num='',box='',street='',r;
+  if((r=s.match(new RegExp('^'+N+'\\s+'+BOX+'\\s+(.+)$','i')))){num=r[1];box=r[2];street=r[3]}          // 78 bt 01 Av. X
+  else if((r=s.match(new RegExp('^'+BOX+'\\s+(.+?)\\s+'+N+'$','i')))){box=r[1];street=r[2];num=r[3]}     // boite 1 Rue X 74
+  else if((r=s.match(new RegExp('^'+N+'\\s+(.+?)\\s+'+N+'$')))){                                        // 2205 Kerklaan 60
+    const tk=r[2].split(' '),cut=tk.findIndex((t,i)=>i>0&&(junk(t)||isCommune(t)));
+    if(cut>0){num=r[1];street=tk.slice(0,cut).join(' ')}   // « 25 Av. X . OUDERGEM 5 » : la fin n'est qu'une tache
+    else{street=r[2];num=r[3];if(r[1]!==r[3])box=r[1]}}
+  else if((r=s.match(new RegExp('^'+N+'\\s+(.+)$')))){num=r[1];street=r[2]}                              // 33 Avenue X
+  else if((r=s.match(new RegExp('^(.+?)\\s+'+N+'$')))){street=r[1];num=r[2]}                              // Avenue X 33
+  else return a;
+  if(!/[A-Za-zÀ-ÿ]{3,}/.test(street))return a;
+  street=expandStreet(street.replace(/^chau(ss)?\.?\s+/i,'Chaussée '));
+  return `${street} ${num}${box?' bte '+box:''}, ${[pc,city].filter(Boolean).join(' ')}`;
+}
 function cleanLines(text){return String(text||'').split(/\r?\n/).map(l=>l.replace(/[|_~»«©®“”"]/g,' ').replace(/\s+/g,' ').trim()).filter(l=>l.length>=2||/^\d$/.test(l))}
 function isJunk(l){return /\b\d{1,2}[:h]\d{2}\b/.test(l)||/%/.test(l)||/^(4G|5G|LTE|wifi)$/i.test(l)}
 function parsePage(text){
@@ -1232,14 +1320,16 @@ function parsePage(text){
   }
   lines=lines.filter(Boolean);
   // adresse
-  let ai=lines.findIndex(l=>STREET_WORD_RE.test(l)&&/\d/.test(l));
+  // liste du PDA : l'adresse commence par le code postal (« 1000 120 Chau. de Mons », « 1000 5 Clos des Pins »)
+  let ai=lines.findIndex(l=>/^[^\w]*[1-9]\d{3}[,.]?\s+\S*\d.*[A-Za-zÀ-ÿ]{3,}|^[^\w]*[1-9]\d{3}[,.]?\s+(bte|bt|bus|bo[iî]te?|boit)\b/i.test(l)&&!isPcLine(l)&&!PDA_UI_RE.test(l));
+  if(ai<0)ai=lines.findIndex(l=>STREET_WORD_RE.test(l)&&/\d/.test(l));
   if(ai<0)ai=lines.findIndex(l=>/^\d{1,4}\s?[A-Za-z]?([-–\/]\s?\d{1,4})?\s+[A-Za-zÀ-ÿ]{3,}/.test(l)&&!isPcLine(l));
   if(ai<0)ai=lines.findIndex(l=>STREET_WORD_RE.test(l));
   if(ai<0)return null;
   let address=lines[ai];
   // adresse coupée sur plusieurs lignes : on recolle la suite
-  while(ai+1<lines.length&&isAddrCont(address,lines[ai+1])){address+=' '+lines[ai+1];lines.splice(ai+1,1)}
-  address=address.replace(/[,\s]+$/,'').replace(/\s+,/g,',').replace(/\s+/g,' ');
+  while(ai+1<lines.length&&isAddrCont(address,lines[ai+1])){address+=(/[A-Za-zÀ-ÿ]-$/.test(address)?'':' ')+lines[ai+1];lines.splice(ai+1,1)}
+  address=pdaAddr(address.replace(/[,\s]+$/,'').replace(/\s+,/g,',').replace(/\s+/g,' '));
   // code postal éventuel sur une autre ligne
   for(let i=0;i<lines.length;i++){if(i===ai)continue;const m=lines[i].match(PC_RE);if(m&&!PC_RE.test(address)){address+=', '+m[1]+' '+m[2].replace(/[\s\.\-]+$/,'').trim();lines[i]='';break}}
   // nombre de colis : dernier nombre seul (tout en bas)
@@ -1249,10 +1339,12 @@ function parsePage(text){
     if(m&&+m[1]>0){parcels=+m[1];lines[i]='';break}
   }
   // nom : 1re ligne « texte » après l'adresse, sinon avant
-  const okName=l=>l&&/[A-Za-zÀ-ÿ]{2,}/.test(l)&&digits(l)<=2&&!STREET_WORD_RE.test(l)&&plausibleName(fixName(l));
+  const okName=l=>l&&/[A-Za-zÀ-ÿ]{2,}/.test(l)&&digits(l)<=2&&!STREET_WORD_RE.test(l)&&!PDA_UI_RE.test(l)&&!isCommune(l)&&plausibleName(fixName(l));
   let name=lines.slice(ai+1).find(okName)||lines.slice(0,ai).reverse().find(okName)||'';
   name=name.replace(/(\p{L})[._,]+\s*(?=\p{L})/gu,'$1 ').replace(/\s+/g,' ').trim();
-  return {pda,name,address,parcels};
+  // n° de suivi « JDW200**1234567 » : propre à chaque colis (sert à reconnaître la même carte sur deux photos)
+  const jm=String(text).match(/\*\s?(\d{7})\b/);
+  return {pda,name,address,parcels,jdw:jm?jm[1]:''};
 }
 /* Une capture peut contenir plusieurs adresses : découpage par n° de tour (D27, D28…), sinon par ligne d'adresse */
 function tourCodeAt(l){const m=l.match(TOUR_RE);return !!(m&&/\d/.test(m[2]))}
@@ -1302,10 +1394,17 @@ function mergeParsed(list){
     if(!usableAddress(p.address))continue; // fragment (ligne coupée, commune seule) : ignoré
     let pda=p.pda==null?null:String(p.pda);
     const sureP=p.pdaSure!==false; // texte collé / saisi : n° considéré comme sûr
+    // n° de suivi JDW lu : même n° = même colis (photo qui chevauche la précédente) ; n° différents = colis différents
+    const jdw=String(p.jdw||'');
+    if(jdw){
+      const j=state.entries.find(e=>e.jdw&&(e.jdw===jdw||lev(e.jdw,jdw)<=1&&sameBuilding(e.address,p.address)));
+      if(j){if(pda&&(j.pda==null||(sureP&&j.pdaSure===false))){j.pda=pda;j.pdaSure=sureP}revote(j,p);dup++;continue}
+    }
+    const otherParcel=e=>jdw&&e.jdw&&e.jdw!==jdw;
     // même n° de tour + adresse ou nom proche = même page relue -> nouvelle lecture ajoutée au vote, pas de doublon
-    let same=pda&&/\d/.test(pda)&&state.entries.find(e=>e.pda===pda&&(sim(addrKey(e.address),addrKey(p.address))>=0.6||(p.name&&sim(e.name,p.name)>=0.7)));
+    let same=pda&&/\d/.test(pda)&&state.entries.find(e=>e.pda===pda&&!otherParcel(e)&&(sim(addrKey(e.address),addrKey(p.address))>=0.6||(p.name&&sim(e.name,p.name)>=0.7)));
     // même immeuble (+ nom proche) déjà scanné : même page, sauf si les deux n° de tour sont sûrs et différents
-    if(!same)same=state.entries.find(e=>sameBuilding(e.address,p.address)&&(!p.name||!e.name||sim(e.name,p.name)>=0.6)&&(!pda||e.pda==null||e.pda===pda||!sureP||e.pdaSure===false));
+    if(!same)same=state.entries.find(e=>!otherParcel(e)&&sameBuilding(e.address,p.address)&&(!p.name||!e.name||sim(e.name,p.name)>=0.6)&&(!pda||e.pda==null||e.pda===pda||!sureP||e.pdaSure===false));
     if(same){
       if(pda&&(same.pda==null||(sureP&&same.pdaSure===false&&same.pda!==pda))){same.pda=pda;same.pdaSure=sureP}
       revote(same,p);dup++;continue}
@@ -1313,7 +1412,7 @@ function mergeParsed(list){
     if(pda&&!sureP&&state.entries.some(e=>e.pda===pda))pda=null;
     const d=state.entries.some(e=>e.pda===pda&&norm(e.name)===norm(p.name)&&addrKey(e.address)===addrKey(p.address)&&(+e.parcels||1)===(p.parcels||1));
     if(d)dup++;
-    state.entries.push({id:uid(),pda,pdaSure:sureP,name:p.name,address:p.address,parcels:p.parcels||1,lat:null,lon:null,geo:null,dup:d});added++;
+    state.entries.push({id:uid(),pda,pdaSure:sureP,name:p.name,address:p.address,parcels:p.parcels||1,lat:null,lon:null,geo:null,dup:d,...(jdw?{jdw}:{})});added++;
   }
   persist();renderEntries();
   return {added,dup};
@@ -1905,6 +2004,17 @@ $('#ttKeySave').onclick=async()=>{
   catch(e){$('#ttKeyInfo').textContent='Service injoignable pour le moment (clé gardée).'}
 };
 ttKeyShow();
+function gemKeyShow(){const k=gemKey();$('#gemKeyInput').value=k;$('#gemKeyInfo').textContent=k?'Clé enregistrée : photos lues par Gemini (lecture locale en secours).':'Sans clé : lecture locale des photos (moins fiable).'}
+$('#gemKeySave').onclick=async()=>{
+  const k=$('#gemKeyInput').value.trim();
+  try{if(k)localStorage.setItem(LS_GEM,k);else localStorage.removeItem(LS_GEM)}catch(e){}
+  if(!k){gemKeyShow();return}
+  $('#gemKeyInfo').textContent='Test de la clé…';
+  try{const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models',{headers:{'x-goog-api-key':k}});
+    $('#gemKeyInfo').textContent=r.ok?'Clé valide : photos lues par Gemini (lecture locale en secours).':r.status===400||r.status===401||r.status===403?'Clé refusée : vérifie-la.':'Service injoignable pour le moment (clé gardée).'}
+  catch(e){$('#gemKeyInfo').textContent='Service injoignable pour le moment (clé gardée).'}
+};
+gemKeyShow();
 function misKeyShow(){const k=misKey();$('#misKeyInput').value=k;$('#misKeyInfo').textContent=k?'Clé enregistrée : photos lues par l\'IA (lecture locale en secours).':'Sans clé : lecture locale des photos.'}
 $('#misKeySave').onclick=async()=>{
   const k=$('#misKeyInput').value.trim();
