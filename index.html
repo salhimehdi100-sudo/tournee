@@ -792,22 +792,26 @@ function aiCards(txt){
 /* Gemini (Google AI Studio) : clé gratuite sans carte bancaire ; on passe au modèle suivant si la limite est atteinte */
 const LS_GEM='tournee_gemini_key';
 function gemKey(){try{return (localStorage.getItem(LS_GEM)||'').trim()}catch(e){return ''}}
-const GEM_MODELS=['gemini-flash-latest','gemini-2.5-flash','gemini-flash-lite-latest','gemini-2.5-flash-lite'];
-let gemLast=0,gemModel=0;
+const GEM_MODELS=['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-flash-latest','gemini-flash-lite-latest'];
+let gemLast=0,gemModel=0,gemNoThink=false;
+/* envoi avec délai max : sans réponse, on abandonne (sinon l'app reste bloquée sur « Lecture de la photo ») */
+async function fetchT(url,opt,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{return await fetch(url,{...opt,signal:c.signal})}finally{clearTimeout(t)}}
 async function gemRead(url){
   const key=gemKey();if(!key)return null;
-  const data=url.split(',')[1];
-  for(let t=0;t<8;t++){
+  const data=url.split(',')[1],end=Date.now()+75000; // au plus ~75 s par photo, puis lecture de secours
+  for(let t=0;t<6&&Date.now()<end;t++){
     const wait=gemLast+4000-Date.now();if(wait>0)await sleep(wait); // offre gratuite : ~15 envois par minute
     gemLast=Date.now();
     const model=GEM_MODELS[gemModel%GEM_MODELS.length];
-    let r;try{r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
-      body:JSON.stringify({contents:[{parts:[{text:AI_PROMPT},{inline_data:{mime_type:'image/jpeg',data}}]}],generationConfig:{temperature:0,responseMimeType:'application/json'}})})}
-    catch(e){await sleep(2000);continue}
-    if(r.status===400||r.status===401||r.status===403){const b=await r.text();if(/API[_ ]KEY|PERMISSION|key/i.test(b))return null;gemModel++;continue}
+    const gc={temperature:0,responseMimeType:'application/json'};
+    if(!gemNoThink&&/2\.5/.test(model))gc.thinkingConfig={thinkingBudget:0}; // sans « réflexion » : réponse en quelques secondes
+    let r;try{r=await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
+      body:JSON.stringify({contents:[{parts:[{text:AI_PROMPT},{inline_data:{mime_type:'image/jpeg',data}}]}],generationConfig:gc})},Math.max(5000,Math.min(40000,end-Date.now())))}
+    catch(e){gemModel++;continue}                                  // pas de réponse à temps -> modèle suivant
+    if(r.status===400||r.status===401||r.status===403){const b=await r.text();if(/API[_ ]?KEY|PERMISSION_DENIED|API_KEY_INVALID/i.test(b))return null;if(/thinking/i.test(b))gemNoThink=true;else gemModel++;continue}
     if(r.status===404){gemModel++;continue}                       // modèle retiré -> suivant
-    if(r.status===429){gemModel++;await sleep(3000*(t+1));continue}
-    if(!r.ok){await sleep(2000);continue}
+    if(r.status===429){gemModel++;await sleep(2000);continue}
+    if(!r.ok){await sleep(1500);continue}
     const j=await r.json(),txt=((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('');
     return {list:aiToList(aiCards(txt)),text:'(IA '+model+')\n'+txt,ai:true};
   }
@@ -822,8 +826,8 @@ async function aiRead(src){
     const wait=aiLast+1600-Date.now();if(wait>0)await sleep(wait); // offre gratuite : pas plus d'un envoi par ~1,5 s
     aiLast=Date.now();
     const model=AI_MODELS[aiModel%AI_MODELS.length];
-    let r;try{r=await fetch('https://api.mistral.ai/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
-      body:JSON.stringify({model,temperature:0,response_format:{type:'json_object'},messages:[{role:'user',content:[{type:'text',text:AI_PROMPT},{type:'image_url',image_url:url}]}]})})}
+    let r;try{r=await fetchT('https://api.mistral.ai/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+      body:JSON.stringify({model,temperature:0,response_format:{type:'json_object'},messages:[{role:'user',content:[{type:'text',text:AI_PROMPT},{type:'image_url',image_url:url}]}]})},40000)}
     catch(e){await sleep(1500);continue}
     if(r.status===401||r.status===403)return null;          // clé refusée -> OCR local
     if(r.status===429){aiModel++;await sleep(1500*(t+1));continue} // limite : modèle suivant, puis on réessaie
@@ -938,7 +942,7 @@ async function handlePhotos(files){
     $('#ocrStatus').textContent='Préparation…';
     await getWorker();
     for(let i=0;i<files.length;i++){
-      $('#ocrStatus').textContent=`Lecture de la photo ${i+1}/${files.length}…`;prog('#ocrProg',0);
+      $('#ocrStatus').textContent=`Lecture de la photo ${i+1}/${files.length}`+(gemKey()?' par Gemini':misKey()?' par IA':'')+'…';prog('#ocrProg',0);
       const r=await ocrPage(files[i]);if(r.ok)added+=r.added;else fails++;
     }
     const toCheck=state.entries.filter(e=>Object.keys(entryIssues(e)).length).length;
@@ -2010,7 +2014,7 @@ $('#gemKeySave').onclick=async()=>{
   try{if(k)localStorage.setItem(LS_GEM,k);else localStorage.removeItem(LS_GEM)}catch(e){}
   if(!k){gemKeyShow();return}
   $('#gemKeyInfo').textContent='Test de la clé…';
-  try{const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models',{headers:{'x-goog-api-key':k}});
+  try{const r=await fetchT('https://generativelanguage.googleapis.com/v1beta/models',{headers:{'x-goog-api-key':k}},15000);
     $('#gemKeyInfo').textContent=r.ok?'Clé valide : photos lues par Gemini (lecture locale en secours).':r.status===400||r.status===401||r.status===403?'Clé refusée : vérifie-la.':'Service injoignable pour le moment (clé gardée).'}
   catch(e){$('#gemKeyInfo').textContent='Service injoignable pour le moment (clé gardée).'}
 };
