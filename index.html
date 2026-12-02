@@ -162,6 +162,8 @@ details[open] summary{margin-bottom:8px}
 .scanBar #scanOk{justify-self:end}
 #scanShot{width:76px;height:76px;border-radius:50%;border:5px solid #fff;background:linear-gradient(140deg,var(--accent),var(--accent2));box-shadow:0 0 0 3px rgba(255,255,255,.25);cursor:pointer}
 #scanShot:active{transform:scale(.92)}
+.fro{display:inline-block;background:#dbeafe;color:#1d4ed8;font-weight:800;border-radius:8px;padding:2px 8px;margin-left:6px;font-size:14px;cursor:pointer;border:0}
+.fro.off{background:transparent;color:var(--muted,#888);font-weight:500;opacity:.6}
 .box{display:inline-block;background:var(--warn-bg);color:var(--warn);font-weight:800;border-radius:8px;padding:2px 8px;margin-left:6px;font-size:14px}
 .empty{text-align:center;padding:28px 16px}
 .i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;flex:none}
@@ -582,7 +584,7 @@ async function readCards(w,canvas,tags){
       // nom (petit texte gris) pas lu : 2e lecture de la carte agrandie, contraste réglé sur la carte seule
       if(p&&!plausibleName(fixName(p.name))&&canvas._orig){
         try{const {data:d2}=await w.recognize(cardCrop(canvas._orig,x0,y0,x1,y1));const p2=parsePage(t.t+'\n'+(d2.text||''));
-          if(p2&&plausibleName(fixName(p2.name)))p.name=p2.name;pieces.push('(2e lecture) '+(d2.text||'').trim())}catch(e){}
+          if(p2&&plausibleName(fixName(p2.name)))p.name=p2.name;if(p2&&p2.fro)p.fro=true;pieces.push('(2e lecture) '+(d2.text||'').trim())}catch(e){}
       }
       // dernière carte de la colonne, qui touche le bas de la photo, sans nom lu : sans doute coupée -> ignorée
       // (elle sera lue en entier sur la photo suivante)
@@ -776,8 +778,8 @@ const AI_MODELS=['mistral-small-latest','ministral-14b-latest','ministral-8b-lat
 const AI_PROMPT=`Photo (souvent de travers, avec reflets et écran fissuré) de l'écran d'un PDA de livreur en Belgique : liste des livraisons « À FAIRE » / « TE DOEN », une carte par livraison, de haut en bas.
 Chaque carte : une étiquette bleue en haut à gauche avec le n° de tour (ex. D12) suivie de « Temps estimé » / « Geschatte tijd » et d'heures (à ignorer) ; puis en gras l'adresse ; puis le nom du client en gris ; puis parfois des badges FRO, HVC, ASR et un n° « JDW200**… » (à ignorer).
 L'adresse commence par le code postal (4 chiffres, ex. 1160), puis en général le numéro, la rue et la commune (Auderghem, OUDERGEM, Etterbeek, Sint-Pieters-Woluwe, Brussels…). L'ordre varie : « 1000 45 bt 02 Av. des Lilas Bruxelles » = Avenue des Lilas n°45 boîte 02 ; « 1000 8 boit A3 Rue du Moulin » = n°8 boîte A3 ; « 1000 2205 Kerklaan 60 Bruxelles » = Kerklaan n°60 boîte 2205 ; « 1000 boite 3 Rue des Roses 17 » = n°17 boîte 3 ; « 1000 9 Av. des Tilleuls 9 » = n°9.
-Renvoie UNIQUEMENT du JSON : {"cards":[{"tour":"D12","street":"Avenue des Lilas","number":"45","box":"02","postcode":"1000","city":"Bruxelles","name":"Jean Dupont","jdw":"1234567"}]}
-jdw = les 7 chiffres après « JDW200** » ("" si illisible).
+Renvoie UNIQUEMENT du JSON : {"cards":[{"tour":"D12","street":"Avenue des Lilas","number":"45","box":"02","postcode":"1000","city":"Bruxelles","name":"Jean Dupont","jdw":"1234567","fro":false}]}
+jdw = les 7 chiffres après « JDW200** » ("" si illisible). fro = true si la carte porte le badge « FRO » (colis surgelé), sinon false.
 Règles : une entrée par carte, dans l'ordre de haut en bas, même si plusieurs cartes ont la même adresse. Recopie le n° de tour exact lu sur l'étiquette (les n° ne se suivent pas forcément). Écris les abréviations en entier (Av. -> Avenue, Chau. -> Chaussée, Bd -> Boulevard, Sq. -> Square). Ne corrige pas et n'invente rien d'autre. Ignore une carte si son n° de tour ou son adresse (code postal, rue, numéro) est coupé par le bord de l'écran ou caché ; garde-la si seul le nom manque. Champ inconnu = "".`;
 let aiLast=0,aiModel=0;
 async function toJpegURL(src,max=1600){
@@ -843,7 +845,7 @@ function aiToList(cards){
     const address=`${String(c.street||'').trim()} ${String(c.number||'').trim()}${box?' bte '+box:''}`.trim()+(c.postcode||c.city?`, ${c.postcode||''} ${c.city||''}`.replace(/\s+/g,' ').trimEnd():'');
     const tg=splitTag(String(c.tour||''));
     const jdw=(String(c.jdw||'').match(/\d{7}/)||[''])[0];
-    return {pda:tg.dg?(tg.L||'D')+tg.dg:null,name:String(c.name||''),address,parcels:Math.max(1,parseInt(c.parcels)||1),jdw,_dg:tg.dg,_L:tg.L};
+    return {pda:tg.dg?(tg.L||'D')+tg.dg:null,name:String(c.name||''),address,parcels:Math.max(1,parseInt(c.parcels)||1),jdw,fro:c.fro===true||c.fro==='true',_dg:tg.dg,_L:tg.L};
   });
   // n° de tour : même contrôle par la suite logique (D1, D3, D5…) que pour l'OCR local
   // l'IA lit bien les étiquettes : un n° lu est gardé tel quel (les n° ne se suivent pas forcément) ; la suite ne sert qu'à combler un n° manquant
@@ -1348,7 +1350,7 @@ function parsePage(text){
   name=name.replace(/(\p{L})[._,]+\s*(?=\p{L})/gu,'$1 ').replace(/\s+/g,' ').trim();
   // n° de suivi « JDW200**1234567 » : propre à chaque colis (sert à reconnaître la même carte sur deux photos)
   const jm=String(text).match(/\*\s?(\d{7})\b/);
-  return {pda,name,address,parcels,jdw:jm?jm[1]:''};
+  return {pda,name,address,parcels,jdw:jm?jm[1]:'',fro:/(^|[^A-Z])FR[O0](?![A-Z])/.test(String(text))};
 }
 /* Une capture peut contenir plusieurs adresses : découpage par n° de tour (D27, D28…), sinon par ligne d'adresse */
 function tourCodeAt(l){const m=l.match(TOUR_RE);return !!(m&&/\d/.test(m[2]))}
@@ -1402,7 +1404,7 @@ function mergeParsed(list){
     const jdw=String(p.jdw||'');
     if(jdw){
       const j=state.entries.find(e=>e.jdw&&(e.jdw===jdw||lev(e.jdw,jdw)<=1&&sameBuilding(e.address,p.address)));
-      if(j){if(pda&&(j.pda==null||(sureP&&j.pdaSure===false))){j.pda=pda;j.pdaSure=sureP}revote(j,p);dup++;continue}
+      if(j){if(p.fro)j.fro=true;if(pda&&(j.pda==null||(sureP&&j.pdaSure===false))){j.pda=pda;j.pdaSure=sureP}revote(j,p);dup++;continue}
     }
     const otherParcel=e=>jdw&&e.jdw&&e.jdw!==jdw;
     // même n° de tour + adresse ou nom proche = même page relue -> nouvelle lecture ajoutée au vote, pas de doublon
@@ -1411,12 +1413,12 @@ function mergeParsed(list){
     if(!same)same=state.entries.find(e=>!otherParcel(e)&&sameBuilding(e.address,p.address)&&(!p.name||!e.name||sim(e.name,p.name)>=0.6)&&(!pda||e.pda==null||e.pda===pda||!sureP||e.pdaSure===false));
     if(same){
       if(pda&&(same.pda==null||(sureP&&same.pdaSure===false&&same.pda!==pda))){same.pda=pda;same.pdaSure=sureP}
-      revote(same,p);dup++;continue}
+      if(p.fro&&(!jdw||same.jdw===jdw))same.fro=true;revote(same,p);dup++;continue}
     // n° deviné (étiquette illisible) déjà pris par une autre adresse : on ne l'invente pas
     if(pda&&!sureP&&state.entries.some(e=>e.pda===pda))pda=null;
     const d=state.entries.some(e=>e.pda===pda&&norm(e.name)===norm(p.name)&&addrKey(e.address)===addrKey(p.address)&&(+e.parcels||1)===(p.parcels||1));
     if(d)dup++;
-    state.entries.push({id:uid(),pda,pdaSure:sureP,name:p.name,address:p.address,parcels:p.parcels||1,lat:null,lon:null,geo:null,dup:d,...(jdw?{jdw}:{})});added++;
+    state.entries.push({id:uid(),pda,pdaSure:sureP,name:p.name,address:p.address,parcels:p.parcels||1,lat:null,lon:null,geo:null,dup:d,...(jdw?{jdw}:{}),...(p.fro?{fro:true}:{})});added++;
   }
   persist();renderEntries();
   return {added,dup};
@@ -1451,7 +1453,7 @@ function renderEntries(){
       <div class="top">
         <div><label>N° tour</label><input data-f="pda"${w('pda')} autocapitalize="characters" value="${esc(e.pda==null?'':e.pda)}"></div>
         <div><label>Colis</label><input type="number"${w('parcels')} inputmode="numeric" min="1" data-f="parcels" value="${e.parcels||1}"></div>
-        <div>${geoBadge(e)}${e.dup?' <span class="badge b-warn" title="Même page déjà scannée ? Supprime-la si c’est la même photo.">doublon ?</span>':''}</div>
+        <div><button class="fro${e.fro?'':' off'}" data-act="fro" title="Colis surgelé (badge FRO)">❄${e.fro?' surgelé':''}</button>${geoBadge(e)}${e.dup?' <span class="badge b-warn" title="Même page déjà scannée ? Supprime-la si c’est la même photo.">doublon ?</span>':''}</div>
         <button class="iconbtn" data-act="del" title="Supprimer"><svg class="i"><use href="#i-x"/></svg></button>
       </div>
       <div class="fields">
@@ -1481,6 +1483,7 @@ $('#entries').addEventListener('change',e=>{
 $('#entries').addEventListener('click',async e=>{
   const act=e.target.dataset.act;if(!act)return;
   const id=e.target.closest('.entry').dataset.id,ent=state.entries.find(x=>x.id===id);if(!ent)return;
+  if(act==='fro'){const x=state.entries.find(x=>x.id===id);if(x){x.fro=!x.fro;persist();renderEntries();if(state.stops&&state.stops.length)try{renderTour()}catch(_){}}return}
   if(act==='del'){state.entries=state.entries.filter(x=>x.id!==id);persist();renderEntries();return}
   if(act==='swap'){
     const s=splitAddress(ent.address);
@@ -1633,6 +1636,8 @@ function clientsOfStop(s){
   }
   return [...m.values()];
 }
+function stopFro(s){return stopEntries(s).filter(e=>e.fro).reduce((t,e)=>t+(+e.parcels||1),0)}
+const froTag=n=>n?` <span class="fro">❄ ${n} surgelé${n>1?'s':''}</span>`:'';
 function stopParcels(s){return stopEntries(s).reduce((t,e)=>t+(+e.parcels||1),0)}
 
 /* ================= Matrice des temps (OSRM, gratuit, sens interdits inclus) ================= */
@@ -1886,7 +1891,7 @@ function renderTour(){
   const e0=ents[0],twoNum=e0&&e0.bldg&&splitAddress(e0.address).box;
   $('#curAddr').textContent=s.address+(twoNum?`  →  n° ${e0.bldg}`:'');
   const np=stopParcels(s);
-  $('#curParcels').textContent=`${np} colis`+(cl.length>1?` · ${cl.length} clients`:'');
+  $('#curParcels').innerHTML=`${np} colis`+(cl.length>1?` · ${cl.length} clients`:'')+froTag(stopFro(s));
   $('#curBird').style.display=s.bird?'block':'none';
   $('#curStatus').innerHTML=s.status==='done'?'<span class="badge b-ok">Livré</span>':s.status==='fail'?'<span class="badge b-bad">Échec</span>':'';
   $('#resetStopBtn').style.display=s.status==='todo'?'none':'block';
@@ -1899,7 +1904,7 @@ function renderTour(){
   $('#stopList').innerHTML=st.map((x,i)=>{const e=stopEntries(x),p=uniqPdas(e);
     return `<div class="it ${i===state.current?'cur':''} ${x.status!=='todo'?'done':''}" data-i="${i}">
       <div class="n">#${i+1}</div>
-      <div class="d"><div><b>${esc(clientsOfStop(x).map(c=>c.name||'(sans nom)').join(', '))}</b></div><div class="muted">${p.length?'PDA '+p.join(', ')+' · ':''}${stopParcels(x)} colis · ${esc(x.address)}</div>${x.bird?'<div class="birdtag">trajet estimé à vol d\'oiseau</div>':''}</div>
+      <div class="d"><div><b>${esc(clientsOfStop(x).map(c=>c.name||'(sans nom)').join(', '))}</b></div><div class="muted">${p.length?'PDA '+p.join(', ')+' · ':''}${stopParcels(x)} colis${froTag(stopFro(x))} · ${esc(x.address)}</div>${x.bird?'<div class="birdtag">trajet estimé à vol d\'oiseau</div>':''}</div>
       <div class="st">${x.status==='done'?'<svg class="i" style="color:var(--ok)"><use href="#i-check"/></svg>':x.status==='fail'?'<svg class="i" style="color:var(--bad)"><use href="#i-x"/></svg>':''}</div></div>`}).join('');
 }
 $('#stopList').addEventListener('click',e=>{const it=e.target.closest('.it');if(!it)return;state.current=+it.dataset.i;persist();renderTour();window.scrollTo({top:0,behavior:'smooth'})});
@@ -1934,7 +1939,7 @@ function renderMap(){
     const cls=i===state.current&&state.stops.length?'cur':s.status==='done'?'done':s.status==='fail'?'fail':'';
     const mk=L.marker(p,{draggable:true,icon:L.divIcon({className:'',html:`<div class="pin ${cls}">${state.stops.length?i+1:'•'}</div>`,iconSize:[28,28],iconAnchor:[14,14]})}).addTo(layer);
     const ents=stopEntries(s);
-    mk.bindPopup(`<b>${state.stops.length?'#'+(i+1)+' · ':''}${esc(clientsOfStop(s).map(c=>c.name).join(', '))}</b><br>${esc(uniqPdas(ents).join(', '))}<br>${esc(s.address)}<br>${stopParcels(s)} colis`);
+    mk.bindPopup(`<b>${state.stops.length?'#'+(i+1)+' · ':''}${esc(clientsOfStop(s).map(c=>c.name).join(', '))}</b><br>${esc(uniqPdas(ents).join(', '))}<br>${esc(s.address)}<br>${stopParcels(s)} colis${stopFro(s)?' · ❄ '+stopFro(s)+' surgelé(s)':''}`);
     mk.on('dragend',()=>{const ll=mk.getLatLng();s.lat=ll.lat;s.lon=ll.lng;learned[s.key]={lat:ll.lat,lon:ll.lng};save(LS_LEARN,learned);
       ents.forEach(e=>{e.lat=ll.lat;e.lon=ll.lng;e.geo='manual'});
       const st=state.stops.find(x=>x.key===s.key);if(st){st.lat=ll.lat;st.lon=ll.lng}
